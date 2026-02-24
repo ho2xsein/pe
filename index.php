@@ -88,12 +88,35 @@ if ($page === 'ajax') {
             requireRole('teacher');
             $r = startSession((int)$_POST['quiz_id']);
             json_out(true,'سشن شروع شد',$r);
-        case 'join_session':
-            requireRole('student');
-            $s = getSessionByPin(trim($_POST['pin']??''));
-            if (!$s || $s['status']==='finished') json_out(false,'پین معتبر نیست یا کوییز تمام شده');
-            joinSession($s['id'],$u['id']);
-            json_out(true,'پیوستید',['session_id'=>$s['id'],'title'=>$s['title']]);
+        
+case 'join_session':
+    requireRole('student');
+    $s = getSessionByPin(trim($_POST['pin'] ?? ''));
+    if (!$s || $s['status'] === 'finished') {
+        json_out(false, 'پین معتبر نیست یا کوییز تمام شده');
+    }
+    // بررسی دسترسی گروهی
+    if (!canStudentJoinSession($s['id'], $u['id'])) {
+        json_out(false, '⛔ این آزمون فقط برای گروه‌های خاصی است و شما دسترسی ندارید');
+    }
+    joinSession($s['id'], $u['id']);
+    json_out(true, 'پیوستید', ['session_id' => $s['id'], 'title' => $s['title']]);
+	
+case 'set_quiz_group_access':
+    requireRole('teacher');
+    $quizId   = (int)$_POST['quiz_id'];
+    $groupIds = json_decode($_POST['group_ids'] ?? '[]', true) ?: [];
+    // بررسی مالکیت
+    $quiz = getQuiz($quizId);
+    if (!$quiz || $quiz['teacher_id'] !== $u['id']) json_out(false, 'دسترسی غیرمجاز');
+    setQuizGroupAccess($quizId, $groupIds);
+    json_out(true, count($groupIds) ? count($groupIds) . ' گروه تنظیم شد' : 'محدودیت گروهی برداشته شد');
+
+case 'get_quiz_group_access':
+    requireRole('teacher');
+    $quizId = (int)($_GET['quiz_id'] ?? 0);
+    $groups = getQuizGroupAccess($quizId);
+    json_out(true, '', ['group_ids' => $groups]);
         case 'advance_question':
             requireRole('teacher');
             $r = advanceQuestion((int)$_POST['session_id']);
@@ -129,7 +152,174 @@ if ($page === 'ajax') {
             requireRole('student');
             $r = submitAnswer((int)$_POST['session_id'],$u['id'],(int)$_POST['question_id'],$_POST['answer']??'');
             json_out(!isset($r['error']),$r['error']??'',$r);
+		case 'create_poll':
+            $u = requireRole('teacher');
+            $opts = json_decode($_POST['options_json']??'[]',true) ?: [];
+            if (count($opts) < 2) json_out(false,'حداقل ۲ گزینه لازم است');
+            if (!trim($_POST['question']??'')) json_out(false,'سوال الزامی است');
+            $id = createPoll(
+                (int)$_POST['class_id'],
+                $u['id'],
+                trim($_POST['question']),
+                $opts,
+                (bool)($_POST['is_anonymous']??1)
+            );
+            json_out(true,'رای‌گیری ساخته شد',['poll_id'=>$id]);
 
+        case 'vote':
+            $u = requireRole('student');
+            $r = castVote((int)$_POST['poll_id'],$u['id'],(int)$_POST['option_idx']);
+            json_out(!isset($r['error']),$r['error']??'رای ثبت شد',$r);
+
+        case 'get_poll_results':
+            requireAuth();
+            $pid  = (int)($_GET['poll_id']??$_POST['poll_id']??0);
+            $data = getPollResults($pid);
+            if (!$data) json_out(false,'رای‌گیری یافت نشد');
+            $myVote = null;
+            if (currentUser()['role']==='student')
+                $myVote = getMyVote($pid, currentUser()['id']);
+            json_out(true,'',$data + ['my_vote'=>$myVote]);
+
+        case 'close_poll':
+            requireRole('teacher');
+            closePoll((int)$_POST['poll_id']);
+            json_out(true,'رای‌گیری بسته شد');
+
+        case 'delete_poll':
+            requireRole('teacher');
+            deletePoll((int)$_POST['poll_id']);
+            json_out(true,'رای‌گیری حذف شد');
+
+/*
+// ─── گروه‌بندی ─────────────────────────────────────────────── */
+        case 'create_group':
+            requireRole('teacher');
+            $gid = createGroup((int)$_POST['class_id'], trim($_POST['name']??''), $_POST['color']??'#6C63FF');
+            json_out(true,'گروه ساخته شد',['group_id'=>$gid]);
+
+        case 'delete_group':
+            requireRole('teacher');
+            deleteGroup((int)$_POST['group_id']);
+            json_out(true,'گروه حذف شد');
+
+        case 'assign_group':
+            requireRole('teacher');
+            $gid  = (int)$_POST['group_id'];
+            $sids = json_decode($_POST['student_ids']??'[]',true) ?: [];
+            // پاک‌کردن اعضای قبلی این گروه
+            db()->prepare("DELETE FROM group_members WHERE group_id=?")->execute([$gid]);
+            foreach ($sids as $sid) addToGroup($gid,(int)$sid);
+            json_out(true,'اعضا تخصیص داده شدند');
+
+        case 'auto_group':
+            // گروه‌بندی خودکار تصادفی
+            $u = requireRole('teacher');
+            $cid   = (int)$_POST['class_id'];
+            $size  = max(2,(int)($_POST['group_size']??3));
+            $members = getClassMembers($cid);
+            if (!$members) json_out(false,'عضوی در کلاس نیست');
+            // حذف همه گروه‌های قبلی
+            $pdo = db();
+            $pdo->prepare("DELETE FROM class_groups WHERE class_id=?")->execute([$cid]);
+            // shuffle و ساخت گروه
+            shuffle($members);
+            $chunks = array_chunk($members,$size);
+            $colors = ['#6C63FF','#FF6584','#43C6AC','#F7971E','#2196F3','#E91E63'];
+            foreach ($chunks as $i=>$chunk) {
+                $gid = createGroup($cid,'گروه '.($i+1),$colors[$i%count($colors)]);
+                foreach ($chunk as $m) addToGroup($gid,(int)$m['id']);
+            }
+            json_out(true,count($chunks).' گروه ساخته شد',['count'=>count($chunks)]);
+
+/*
+// ─── چت گروهی ──────────────────────────────────────────────── */
+        case 'send_message':
+            $u = requireAuth();
+            $gid     = (int)$_POST['group_id'];
+            $content = trim($_POST['content']??'');
+            if (!$content) json_out(false,'پیام خالی است');
+            if (mb_strlen($content)>1000) json_out(false,'پیام خیلی طولانی است');
+
+            $group = getGroup($gid);
+            if (!$group) json_out(false,'گروه یافت نشد');
+
+            $isTeacher = $u['role']==='teacher';
+            // دانشجو فقط اگر عضو گروه باشد
+            if (!$isTeacher) {
+                $s = db()->prepare("SELECT id FROM group_members WHERE group_id=? AND student_id=?");
+                $s->execute([$gid,$u['id']]);
+                if (!$s->fetch()) json_out(false,'شما عضو این گروه نیستید');
+            }
+            $mid = sendMessage($gid,$u['id'],$content,$isTeacher);
+            json_out(true,'',[
+                'message_id' => $mid,
+                'sender'     => $u['name'],
+                'avatar'     => $u['avatar'],
+                'is_teacher' => $isTeacher,
+                'content'    => $content,
+                'created_at' => date('H:i'),
+            ]);
+
+        case 'get_messages':
+            requireAuth();
+            $gid    = (int)($_GET['group_id']??0);
+            $lastId = (int)($_GET['last_id']??0);
+            $msgs   = getMessages($gid,$lastId);
+            json_out(true,'',[
+                'messages'       => $msgs,
+                'last_id'        => $msgs ? (int)end($msgs)['id'] : $lastId,
+            ]);
+
+/*
+// ─── ابر کلمات ─────────────────────────────────────────────── */
+        case 'create_wordcloud':
+            $u = requireRole('teacher');
+            $prompt = trim($_POST['prompt']??'');
+            if (!$prompt) json_out(false,'سوال ابر کلمات الزامی است');
+            $id = createWordcloud((int)$_POST['class_id'],$u['id'],$prompt);
+            json_out(true,'ابر کلمات ساخته شد',['wc_id'=>$id]);
+
+        case 'submit_word':
+            $u = requireRole('student');
+            $r = submitWord((int)$_POST['wc_id'],$u['id'],trim($_POST['word']??''));
+            json_out(!isset($r['error']),$r['error']??'کلمه ارسال شد',$r);
+
+       case 'get_wordcloud':
+            requireAuth();
+            $wcid = (int)($_GET['wc_id'] ?? $_POST['wc_id'] ?? 0);
+
+            if (!$wcid) json_out(false, 'wc_id ارسال نشده');
+
+            $wc = getWordcloud($wcid);
+
+            // ⚠️  اگر wc وجود نداشته باشه خطا بده — نه response خالی
+            if (!$wc) json_out(false, "ابر کلمات با id=$wcid یافت نشد");
+
+            $words   = getWordcloudData($wcid);
+            $myWords = [];
+
+            $cu = currentUser();
+            if ($cu && $cu['role'] === 'student') {
+                $myWords = getMyWords($wcid, $cu['id']);
+            }
+
+            json_out(true, '', [
+                'words'    => $words,
+                'status'   => $wc['status'],
+                'prompt'   => $wc['prompt'],
+                'my_words' => $myWords,
+            ]);
+
+        case 'close_wordcloud':
+            requireRole('teacher');
+            closeWordcloud((int)$_POST['wc_id']);
+            json_out(true,'ابر کلمات بسته شد');
+
+        case 'delete_wordcloud':
+            requireRole('teacher');
+            deleteWordcloud((int)$_POST['wc_id']);
+            json_out(true,'حذف شد');
         // ATTENDANCE
         case 'save_attendance':
             requireRole('teacher');
@@ -173,6 +363,7 @@ function htmlHead(string $title='', bool $wide=false): void { ?>
 
 function htmlFoot(): void { ?>
 <script>const POLL_MS=<?= POLL_MS ?>,CSRF='<?= csrf() ?>';</script>
+<script src="wordcloud.js"></script>
 <script src="scripts.js"></script>
 </body></html>
 <?php }
@@ -242,7 +433,561 @@ function showToast(msg,t='info'){
 }
 </script>
 <?php htmlFoot(); exit; }
+// ────────────────────────────────────────────────────────────────
+// بخش ۲: صفحه رای‌گیری (استاد)  — page=polls&class_id=X
+// ────────────────────────────────────────────────────────────────
 
+if ($page === 'polls') {
+    $u   = requireRole('teacher');
+    $cid = (int)($_GET['class_id'] ?? 0);
+    $cls = getClass($cid, $u['id']);
+    if (!$cls) redirect('index.php?page=classes');
+    $polls = getClassPolls($cid);
+    htmlHead('رای‌گیری — ' . $cls['name']); navBar($u);
+?>
+<div class="main-wrap">
+  <div class="page-header">
+    <div>
+      <a href="index.php?page=class&id=<?= $cid ?>" class="back-link">← <?= e($cls['name']) ?></a>
+      <h2>🗳️ رای‌گیری‌ها</h2>
+    </div>
+    <div class="btn-group">
+      <!-- دکمه رفرش -->
+      <button class="btn btn-outline" onclick="QL.refreshPolls(POLL_IDS)">🔄 رفرش</button>
+      <button class="btn btn-primary" onclick="QL.modal('create-poll-modal')">➕ رای‌گیری جدید</button>
+    </div>
+  </div>
+
+  <?php if (!$polls): ?>
+  <div class="empty-state">هنوز رای‌گیری‌ای نساختید.</div>
+  <?php endif; ?>
+
+  <div class="poll-list">
+  <?php foreach ($polls as $p): ?>
+    <div class="poll-card" id="poll-card-<?= $p['id'] ?>">
+      <div class="poll-head">
+        <span class="poll-status <?= $p['status'] === 'active' ? 'status-active' : 'status-finished' ?>">
+          <?= $p['status'] === 'active' ? '🟢 فعال' : '🔴 بسته' ?>
+        </span>
+        <?php if ($p['is_anonymous']): ?>
+          <span class="poll-anon">🎭 ناشناس</span>
+        <?php endif; ?>
+        <div class="poll-acts">
+          <?php if ($p['status'] === 'active'): ?>
+          <button class="btn btn-xs btn-outline" onclick="QL.closePoll(<?= $p['id'] ?>)">بستن</button>
+          <?php endif; ?>
+          <button class="btn btn-xs btn-danger" onclick="QL.deletePoll(<?= $p['id'] ?>, this)">🗑</button>
+        </div>
+      </div>
+
+      <h4 class="poll-q"><?= e($p['question']) ?></h4>
+
+      <!-- ⚠️  id="pr-{pollId}" — لود اولیه توسط JS -->
+      <div class="poll-results" id="pr-<?= $p['id'] ?>">
+        <div class="pr-loading">⏳ در حال بارگذاری...</div>
+      </div>
+
+      <div class="poll-footer">
+        <span>👥 <span id="poll-total-<?= $p['id'] ?>"><?= $p['vote_count'] ?></span> رای</span>
+      </div>
+    </div>
+  <?php endforeach; ?>
+  </div>
+</div>
+
+<!-- Modal: رای‌گیری جدید -->
+<div class="modal" id="create-poll-modal">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h3>🗳️ رای‌گیری جدید</h3>
+      <button onclick="QL.closeModal()" class="modal-close">✕</button>
+    </div>
+    <input type="hidden" id="pm-class-id" value="<?= $cid ?>">
+    <div class="field">
+      <label>سوال *</label>
+      <input id="pm-question" placeholder="سوال خود را بنویسید...">
+    </div>
+    <div class="field">
+      <label>گزینه‌ها (حداقل ۲)</label>
+      <div id="pm-options">
+        <div class="pm-opt-row">
+          <input type="text" placeholder="گزینه ۱" class="pm-opt-inp">
+          <button type="button" onclick="this.parentNode.remove()" class="btn btn-xs btn-danger">✕</button>
+        </div>
+        <div class="pm-opt-row">
+          <input type="text" placeholder="گزینه ۲" class="pm-opt-inp">
+          <button type="button" onclick="this.parentNode.remove()" class="btn btn-xs btn-danger">✕</button>
+        </div>
+      </div>
+      <button class="btn btn-xs btn-ghost mt-1" onclick="QL.addPollOption()">+ گزینه جدید</button>
+    </div>
+    <div class="field">
+      <label class="toggle-label">
+        <input type="checkbox" id="pm-anon" checked>
+        <span>🎭 رای‌گیری ناشناس</span>
+      </label>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" onclick="QL.closeModal()">انصراف</button>
+      <button class="btn btn-primary" onclick="QL.createPoll()">ساخت 🗳️</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  const POLL_IDS = <?= json_encode(array_column($polls, 'id')) ?>;
+  // شروع فوری + polling خودکار
+  document.addEventListener('DOMContentLoaded', () => {
+    QL.startPollResultsPolling(POLL_IDS);
+  });
+</script>
+<?php htmlFoot(); exit; }
+
+// ────────────────────────────────────────────────────────────────
+// بخش ۳: صفحه گروه‌بندی (استاد)  — page=groups&class_id=X
+// ────────────────────────────────────────────────────────────────
+if ($page==='groups') {
+    $u   = requireRole('teacher');
+    $cid = (int)($_GET['class_id']??0);
+    $cls = getClass($cid,$u['id']);
+    if (!$cls) redirect('index.php?page=classes');
+    $groups  = getClassGroups($cid);
+    $members = getClassMembers($cid);
+    htmlHead('گروه‌بندی — '.$cls['name']); navBar($u);
+?>
+<div class="main-wrap">
+  <div class="page-header">
+    <div>
+      <a href="index.php?page=class&id=<?= $cid ?>" class="back-link">← <?= e($cls['name']) ?></a>
+      <h2>👥 گروه‌بندی</h2>
+    </div>
+    <div class="btn-group">
+      <button class="btn btn-outline" onclick="QL.modal('auto-group-modal')">🔀 گروه‌بندی خودکار</button>
+      <button class="btn btn-primary" onclick="QL.modal('create-group-modal')">➕ گروه جدید</button>
+    </div>
+  </div>
+
+  <?php if (!$groups): ?>
+  <div class="empty-state">هنوز گروهی نساختید. از گروه‌بندی خودکار یا دستی استفاده کنید.</div>
+  <?php endif; ?>
+
+  <div class="groups-grid">
+  <?php foreach ($groups as $g): ?>
+    <?php $gMembers = getGroupMembers($g['id']); ?>
+    <div class="group-card" style="--gc:<?= e($g['color']) ?>">
+      <div class="gc-head">
+        <span class="gc-dot" style="background:<?= e($g['color']) ?>"></span>
+        <strong><?= e($g['name']) ?></strong>
+        <span class="text-muted" style="font-size:.8rem"><?= count($gMembers) ?> نفر</span>
+        <div class="gc-acts">
+          <button class="btn btn-xs btn-outline" onclick="QL.openGroupChat(<?= $g['id'] ?>,'<?= e($g['name']) ?>')">💬 چت</button>
+          <button class="btn btn-xs btn-outline" onclick="QL.openAssign(<?= $g['id'] ?>,'<?= e($g['name']) ?>')">✏️ ویرایش اعضا</button>
+          <button class="btn btn-xs btn-danger" onclick="QL.deleteGroup(<?= $g['id'] ?>,this)">🗑</button>
+        </div>
+      </div>
+      <div class="gc-members">
+        <?php foreach ($gMembers as $m): ?>
+        <span class="gc-member"><span><?= e($m['avatar']) ?></span> <?= e($m['name']) ?></span>
+        <?php endforeach; ?>
+        <?php if (!$gMembers): ?><span class="text-muted" style="font-size:.82rem">عضوی ندارد</span><?php endif; ?>
+      </div>
+    </div>
+  <?php endforeach; ?>
+  </div>
+</div>
+
+<!-- Modal: گروه جدید -->
+<div class="modal" id="create-group-modal">
+  <div class="modal-box">
+    <div class="modal-head"><h3>➕ گروه جدید</h3><button onclick="QL.closeModal()" class="modal-close">✕</button></div>
+    <input type="hidden" id="cg-class-id" value="<?= $cid ?>">
+    <div class="field"><label>نام گروه *</label><input id="cg-name" placeholder="مثال: گروه آلفا"></div>
+    <div class="field"><label>رنگ</label>
+      <div class="color-pick">
+        <?php foreach (json_decode(CLASS_COLORS) as $cl): ?>
+        <label class="cp-opt"><input type="radio" name="cg-color" value="<?= $cl ?>"><span style="background:<?= $cl ?>"></span></label>
+        <?php endforeach; ?>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" onclick="QL.closeModal()">انصراف</button>
+      <button class="btn btn-primary" onclick="QL.createGroup()">ساخت ✓</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: گروه‌بندی خودکار -->
+<div class="modal" id="auto-group-modal">
+  <div class="modal-box">
+    <div class="modal-head"><h3>🔀 گروه‌بندی خودکار</h3><button onclick="QL.closeModal()" class="modal-close">✕</button></div>
+    <input type="hidden" id="ag-class-id" value="<?= $cid ?>">
+    <p class="text-muted" style="margin-bottom:1rem">دانشجویان به‌صورت تصادفی در گروه‌های مساوی تقسیم می‌شوند. گروه‌های قبلی حذف خواهند شد.</p>
+    <div class="field"><label>تعداد نفر در هر گروه</label>
+      <input type="number" id="ag-size" value="3" min="2" max="10">
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" onclick="QL.closeModal()">انصراف</button>
+      <button class="btn btn-primary" onclick="QL.autoGroup()">🔀 گروه‌بندی</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: تخصیص اعضا -->
+<div class="modal" id="assign-modal">
+  <div class="modal-box">
+    <div class="modal-head"><h3 id="assign-title">✏️ اعضای گروه</h3><button onclick="QL.closeModal()" class="modal-close">✕</button></div>
+    <input type="hidden" id="assign-gid">
+    <div id="assign-list" class="assign-list">
+      <?php foreach ($members as $m): ?>
+      <label class="assign-row">
+        <input type="checkbox" class="assign-chk" value="<?= $m['id'] ?>">
+        <span><?= e($m['avatar']) ?> <?= e($m['name']) ?></span>
+      </label>
+      <?php endforeach; ?>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" onclick="QL.closeModal()">انصراف</button>
+      <button class="btn btn-primary" onclick="QL.saveAssign()">💾 ذخیره</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: چت گروهی -->
+<div class="modal" id="group-chat-modal">
+  <div class="modal-box modal-lg">
+    <div class="modal-head">
+      <h3 id="chat-group-name">💬 چت گروه</h3>
+      <button onclick="QL.closeGroupChat()" class="modal-close">✕</button>
+    </div>
+    <div class="chat-box" id="chat-box"></div>
+    <div class="chat-input-row">
+      <input id="chat-input" placeholder="پیام خود را بنویسید..." onkeydown="if(event.key==='Enter')QL.sendMsg()">
+      <button class="btn btn-primary" onclick="QL.sendMsg()">ارسال ←</button>
+    </div>
+  </div>
+</div>
+<script>const GROUPS_CLASS_ID=<?= $cid ?>;</script>
+<?php htmlFoot(); exit; }
+
+// ────────────────────────────────────────────────────────────────
+// بخش ۴: صفحه ابر کلمات (استاد)  — page=wordclouds&class_id=X
+// ────────────────────────────────────────────────────────────────
+
+if ($page === 'wordclouds') {
+    $u   = requireRole('teacher');
+    $cid = (int)($_GET['class_id'] ?? 0);
+    $cls = getClass($cid, $u['id']);
+    if (!$cls) redirect('index.php?page=classes');
+    $wcs = getClassWordclouds($cid);
+    htmlHead('ابر کلمات — ' . $cls['name']); navBar($u);
+?>
+<div class="main-wrap">
+  <div class="page-header">
+    <div>
+      <a href="index.php?page=class&id=<?= $cid ?>" class="back-link">← <?= e($cls['name']) ?></a>
+      <h2>☁️ ابر کلمات</h2>
+    </div>
+    <button class="btn btn-primary" onclick="QL.modal('create-wc-modal')">➕ ابر کلمات جدید</button>
+  </div>
+
+  <?php if (!$wcs): ?>
+  <div class="empty-state">هنوز ابر کلماتی نساختید.</div>
+  <?php endif; ?>
+
+  <div class="wc-list">
+  <?php foreach ($wcs as $wc): ?>
+    <div class="wc-card">
+      <div class="wc-head">
+        <div style="flex:1">
+          <span class="poll-status <?= $wc['status'] === 'active' ? 'status-active' : 'status-finished' ?>">
+            <?= $wc['status'] === 'active' ? '🟢 فعال' : '🔴 بسته' ?>
+          </span>
+          <strong style="margin-right:.5rem"><?= e($wc['prompt']) ?></strong>
+          <span class="text-muted">
+            (<span id="wc-count-<?= $wc['id'] ?>"><?= $wc['word_count'] ?></span> کلمه)
+          </span>
+        </div>
+        <div class="btn-group">
+          <!-- دکمه رفرش -->
+          <button class="btn btn-xs btn-outline" onclick="QL.refreshWordcloud(<?= $wc['id'] ?>)">🔄</button>
+          <?php if ($wc['status'] === 'active'): ?>
+          <button class="btn btn-xs btn-outline" onclick="QL.closeWC(<?= $wc['id'] ?>)">بستن</button>
+          <?php endif; ?>
+          <button class="btn btn-xs btn-danger" onclick="QL.deleteWC(<?= $wc['id'] ?>, this)">🗑</button>
+        </div>
+      </div>
+
+      <!-- Canvas با پس‌زمینه مناسب -->
+      <div class="wc-canvas-wrap">
+        <canvas id="wc-canvas-<?= $wc['id'] ?>" width="800" height="280"></canvas>
+      </div>
+    </div>
+  <?php endforeach; ?>
+  </div>
+</div>
+
+<!-- Modal: ابر کلمات جدید -->
+<div class="modal" id="create-wc-modal">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h3>☁️ ابر کلمات جدید</h3>
+      <button onclick="QL.closeModal()" class="modal-close">✕</button>
+    </div>
+    <input type="hidden" id="wc-class-id" value="<?= $cid ?>">
+    <div class="field">
+      <label>سوال / موضوع *</label>
+      <input id="wc-prompt" placeholder="مثال: اولین کلمه‌ای که با فیزیک به ذهنتان می‌رسد">
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" onclick="QL.closeModal()">انصراف</button>
+      <button class="btn btn-primary" onclick="QL.createWC()">ساخت ☁️</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  const WC_IDS = <?= json_encode(array_column($wcs, 'id')) ?>;
+  document.addEventListener('DOMContentLoaded', () => {
+    QL.initWordclouds(WC_IDS);
+  });
+</script>
+<?php htmlFoot(); exit; }
+
+
+
+// ────────────────────────────────────────────────────────────────
+// بخش ۵: صفحه رای‌گیری (دانشجو)  — page=student-polls&class_id=X
+// ────────────────────────────────────────────────────────────────
+if ($page === 'student-polls') {
+    $u   = requireRole('student');
+    $cid = (int)($_GET['class_id'] ?? 0);
+    $pdo = db();
+    $chk = $pdo->prepare("SELECT c.* FROM classes c JOIN class_members cm ON cm.class_id=c.id WHERE c.id=? AND cm.student_id=?");
+    $chk->execute([$cid, $u['id']]);
+    $cls = $chk->fetch();
+    if (!$cls) redirect('index.php?page=my-classes');
+    $polls = getClassPolls($cid);
+    htmlHead('رای‌گیری'); navBar($u);
+?>
+<div class="main-wrap">
+  <div class="page-header">
+    <div>
+      <a href="index.php?page=student-class&id=<?= $cid ?>" class="back-link">← <?= e($cls['name']) ?></a>
+      <h2>🗳️ رای‌گیری‌ها</h2>
+    </div>
+    <button class="btn btn-outline" onclick="QL.refreshPolls(POLL_IDS_S)">🔄 رفرش</button>
+  </div>
+
+  <?php if (!$polls): ?>
+  <div class="empty-state">هنوز رای‌گیری‌ای وجود ندارد.</div>
+  <?php endif; ?>
+
+  <div class="poll-list">
+  <?php foreach ($polls as $p):
+    $myVote = getMyVote($p['id'], $u['id']);
+    $voted  = $myVote !== null;
+  ?>
+    <div class="poll-card" id="poll-card-<?= $p['id'] ?>">
+      <div class="poll-head">
+        <span class="poll-status <?= $p['status'] === 'active' ? 'status-active' : 'status-finished' ?>">
+          <?= $p['status'] === 'active' ? '🟢 فعال' : '🔴 بسته' ?>
+        </span>
+        <?php if ($p['is_anonymous']): ?>
+          <span class="poll-anon">🎭 ناشناس</span>
+        <?php endif; ?>
+      </div>
+
+      <h4 class="poll-q"><?= e($p['question']) ?></h4>
+
+      <?php if ($p['status'] === 'active' && !$voted): ?>
+      <!-- دکمه‌های رای دادن -->
+      <div class="poll-vote-opts" id="pvo-<?= $p['id'] ?>">
+        <?php foreach ($p['options'] as $i => $opt): ?>
+        <button class="btn btn-outline vote-btn"
+                onclick="QL.castVote(<?= $p['id'] ?>, <?= $i ?>, this)">
+          <?= e($opt) ?>
+        </button>
+        <?php endforeach; ?>
+      </div>
+      <!-- نتایج hidden — بعد از رای نمایش داده می‌شه -->
+      <div class="poll-results" id="spr-<?= $p['id'] ?>" style="display:none"></div>
+
+      <?php else: ?>
+      <!-- رای داده یا بسته — نتایج نمایش داده میشه -->
+      <div class="poll-results" id="spr-<?= $p['id'] ?>">
+        <div class="pr-loading">⏳ در حال بارگذاری...</div>
+      </div>
+      <?php endif; ?>
+
+      <div class="poll-footer">
+        <span>👥 <span id="poll-total-<?= $p['id'] ?>"><?= $p['vote_count'] ?></span> رای</span>
+      </div>
+    </div>
+  <?php endforeach; ?>
+  </div>
+</div>
+
+<script>
+  const POLL_IDS_S   = <?= json_encode(array_column($polls, 'id')) ?>;
+  const VOTED_POLLS  = <?= json_encode(
+    array_keys(array_filter(
+      $polls,
+      fn($p) => getMyVote($p['id'], $u['id']) !== null
+    ))
+  ) ?>;
+
+  document.addEventListener('DOMContentLoaded', () => {
+    // فقط poll هایی که رای داده شده یا بسته‌اند رو poll کن
+    const toShow = POLL_IDS_S.filter(id => {
+      const el = document.getElementById(`spr-${id}`);
+      return el && el.style.display !== 'none';
+    });
+    if (toShow.length) QL.startStudentPollPolling(toShow);
+  });
+</script>
+<?php htmlFoot(); exit; }
+
+
+
+// ────────────────────────────────────────────────────────────────
+// بخش ۶: صفحه ابر کلمات (دانشجو)  — page=student-wc&class_id=X
+// ────────────────────────────────────────────────────────────────
+
+if ($page === 'student-wc') {
+    $u   = requireRole('student');
+    $cid = (int)($_GET['class_id'] ?? 0);
+    $pdo = db();
+    $chk = $pdo->prepare("SELECT c.* FROM classes c JOIN class_members cm ON cm.class_id=c.id WHERE c.id=? AND cm.student_id=?");
+    $chk->execute([$cid, $u['id']]);
+    $cls = $chk->fetch();
+    if (!$cls) redirect('index.php?page=my-classes');
+    $wcs = getClassWordclouds($cid);
+    htmlHead('ابر کلمات'); navBar($u);
+?>
+<div class="main-wrap">
+  <div class="page-header">
+    <div>
+      <a href="index.php?page=student-class&id=<?= $cid ?>" class="back-link">← <?= e($cls['name']) ?></a>
+      <h2>☁️ ابر کلمات</h2>
+    </div>
+    <button class="btn btn-outline" onclick="WC_IDS_S.forEach(id=>QL.refreshWordcloud(id));QL.toast('آپدیت شد','info')">🔄 رفرش</button>
+  </div>
+
+  <?php if (!$wcs): ?>
+  <div class="empty-state">هنوز ابر کلماتی وجود ندارد.</div>
+  <?php endif; ?>
+
+  <div class="wc-list">
+  <?php foreach ($wcs as $wc):
+    $myWords   = getMyWords($wc['id'], $u['id']);
+    $canSubmit = $wc['status'] === 'active' && count($myWords) < 3;
+  ?>
+    <div class="wc-card">
+      <div class="wc-head">
+        <div style="flex:1">
+          <span class="poll-status <?= $wc['status'] === 'active' ? 'status-active' : 'status-finished' ?>">
+            <?= $wc['status'] === 'active' ? '🟢 فعال' : '🔴 بسته' ?>
+          </span>
+          <strong style="margin-right:.5rem"><?= e($wc['prompt']) ?></strong>
+        </div>
+        <button class="btn btn-xs btn-outline" onclick="QL.refreshWordcloud(<?= $wc['id'] ?>)">🔄</button>
+      </div>
+
+      <?php if ($canSubmit): ?>
+      <div class="wc-submit-row">
+        <input type="text" class="wc-word-inp" id="wcw-<?= $wc['id'] ?>"
+               placeholder="کلمه خود را بنویسید..." maxlength="50"
+               onkeydown="if(event.key==='Enter')QL.submitWord(<?= $wc['id'] ?>)">
+        <button class="btn btn-primary btn-sm" onclick="QL.submitWord(<?= $wc['id'] ?>)">ارسال ✓</button>
+      </div>
+      <?php endif; ?>
+
+      <?php if ($myWords): ?>
+      <div class="my-words">
+        <span class="text-muted" style="font-size:.82rem">کلمات شما: </span>
+        <?php foreach ($myWords as $w): ?>
+        <span class="my-word-badge"><?= e($w) ?></span>
+        <?php endforeach; ?>
+        <?php if (count($myWords) >= 3): ?>
+        <span class="text-muted" style="font-size:.8rem"> (حداکثر رسیده)</span>
+        <?php endif; ?>
+      </div>
+      <?php endif; ?>
+
+      <div class="wc-canvas-wrap">
+        <canvas id="wc-canvas-<?= $wc['id'] ?>" width="800" height="240"></canvas>
+      </div>
+    </div>
+  <?php endforeach; ?>
+  </div>
+</div>
+
+<script>
+  const WC_IDS_S = <?= json_encode(array_column($wcs, 'id')) ?>;
+  document.addEventListener('DOMContentLoaded', () => {
+    QL.initWordclouds(WC_IDS_S);
+  });
+</script>
+<?php htmlFoot(); exit; }
+// ────────────────────────────────────────────────────────────────
+// بخش ۷: صفحه چت دانشجو  — page=student-groups&class_id=X
+// ────────────────────────────────────────────────────────────────
+if ($page==='student-groups') {
+    $u   = requireRole('student');
+    $cid = (int)($_GET['class_id']??0);
+    $pdo = db();
+    $chk = $pdo->prepare("SELECT c.* FROM classes c JOIN class_members cm ON cm.class_id=c.id WHERE c.id=? AND cm.student_id=?");
+    $chk->execute([$cid,$u['id']]);
+    $cls = $chk->fetch();
+    if (!$cls) redirect('index.php?page=my-classes');
+    $myGroups = getStudentGroups($cid,$u['id']);
+    htmlHead('گروه‌های من'); navBar($u);
+?>
+<div class="main-wrap">
+  <div class="page-header">
+    <div>
+      <a href="index.php?page=student-class&id=<?= $cid ?>" class="back-link">← <?= e($cls['name']) ?></a>
+      <h2>💬 گروه‌های من</h2>
+    </div>
+  </div>
+  <?php if (!$myGroups): ?><div class="empty-state">هنوز به گروهی تخصیص داده نشدید.</div><?php endif; ?>
+  <div class="groups-grid">
+  <?php foreach ($myGroups as $g):
+    $gm = getGroupMembers($g['id']);
+  ?>
+    <div class="group-card" style="--gc:<?= e($g['color']) ?>">
+      <div class="gc-head">
+        <span class="gc-dot" style="background:<?= e($g['color']) ?>"></span>
+        <strong><?= e($g['name']) ?></strong>
+        <span class="text-muted" style="font-size:.8rem"><?= count($gm) ?> نفر</span>
+        <button class="btn btn-sm btn-primary" onclick="QL.openGroupChat(<?= $g['id'] ?>,'<?= e($g['name']) ?>')">💬 چت</button>
+      </div>
+      <div class="gc-members">
+        <?php foreach ($gm as $m): ?>
+        <span class="gc-member <?= $m['id']==$u['id']?'gc-me':'' ?>"><span><?= e($m['avatar']) ?></span><?= e($m['name']) ?></span>
+        <?php endforeach; ?>
+      </div>
+    </div>
+  <?php endforeach; ?>
+  </div>
+</div>
+
+<!-- Modal: چت گروهی -->
+<div class="modal" id="group-chat-modal">
+  <div class="modal-box modal-lg">
+    <div class="modal-head">
+      <h3 id="chat-group-name">💬 چت</h3>
+      <button onclick="QL.closeGroupChat()" class="modal-close">✕</button>
+    </div>
+    <div class="chat-box" id="chat-box"></div>
+    <div class="chat-input-row">
+      <input id="chat-input" placeholder="پیام بنویسید..." onkeydown="if(event.key==='Enter')QL.sendMsg()">
+      <button class="btn btn-primary" onclick="QL.sendMsg()">ارسال ←</button>
+    </div>
+  </div>
+</div>
+<script>const CHAT_MY_UID=<?= $u['id'] ?>, CHAT_MY_NAME='<?= e($u['name']) ?>';</script>
+<?php htmlFoot(); exit; }
 // ──────────────────────────────────────────────────────────────
 // 📄  صفحه: ثبت‌نام
 // ──────────────────────────────────────────────────────────────
@@ -438,6 +1183,9 @@ if ($page==='class') {
     <div class="btn-group">
       <button class="btn btn-success" onclick="QL.modal('create-quiz-modal')">➕ کوییز جدید</button>
       <a href="index.php?page=attendance&class_id=<?= $cid ?>" class="btn btn-outline">📋 حضور غیاب</a>
+      <a href="index.php?page=polls&class_id=<?= $cid ?>" class="btn btn-outline">🗳️ رای‌گیری</a>
+      <a href="index.php?page=groups&class_id=<?= $cid ?>" class="btn btn-outline">👥 گروه‌بندی</a>
+      <a href="index.php?page=wordclouds&class_id=<?= $cid ?>" class="btn btn-outline">☁️ ابر کلمات</a>
     </div>
   </div>
 
@@ -447,18 +1195,39 @@ if ($page==='class') {
     <button class="tab" data-tab="members">👥 اعضا (<?= count($members) ?>)</button>
   </div>
 
+  <!-- TAB: کوییزها -->
   <div class="tab-content active" id="tab-quizzes">
-    <?php if (!$quizzes): ?><div class="empty-state">هنوز کوییزی نساختید.</div><?php endif; ?>
+    <?php if (!$quizzes): ?>
+    <div class="empty-state">هنوز کوییزی نساختید.</div>
+    <?php endif; ?>
+
     <div class="quiz-list">
-    <?php foreach ($quizzes as $qz): ?>
-      <div class="quiz-row">
+    <?php foreach ($quizzes as $qz):
+      $accessGroups = getQuizGroupAccess($qz['id']);
+    ?>
+      <div class="quiz-row" data-qid="<?= $qz['id'] ?>">
         <div class="qr-info">
-          <span class="qr-status status-<?= $qz['status'] ?>"><?= ['draft'=>'پیش‌نویس','active'=>'فعال','finished'=>'پایان‌یافته'][$qz['status']] ?></span>
+          <span class="qr-status status-<?= $qz['status'] ?>">
+            <?= ['draft'=>'پیش‌نویس','active'=>'فعال','finished'=>'پایان‌یافته'][$qz['status']] ?>
+          </span>
           <strong><?= e($qz['title']) ?></strong>
           <span class="text-muted">⏱ <?= $qz['timer_per_q'] ?>ث | ❓ <?= $qz['question_count'] ?> سوال</span>
+          <?php if ($accessGroups): ?>
+          <span class="qa-badge" style="background:rgba(247,151,30,.15);color:var(--warning);padding:.15rem .5rem;border-radius:6px;font-size:.75rem;font-weight:700">
+            🔒 <?= count($accessGroups) ?> گروه
+          </span>
+          <?php else: ?>
+          <span class="qa-badge" style="background:rgba(67,198,172,.1);color:var(--success);padding:.15rem .5rem;border-radius:6px;font-size:.75rem;font-weight:700">
+            🌐 همه
+          </span>
+          <?php endif; ?>
         </div>
         <div class="btn-group">
           <a href="index.php?page=quiz-builder&id=<?= $qz['id'] ?>" class="btn btn-sm btn-outline">✏️ ویرایش</a>
+          <button class="btn btn-sm btn-outline"
+                  onclick="QL.openGroupAccess(<?= $qz['id'] ?>, '<?= e($qz['title']) ?>')">
+            👥 گروه‌ها
+          </button>
           <a href="index.php?page=quiz-run&id=<?= $qz['id'] ?>" class="btn btn-sm btn-primary">▶ اجرا</a>
           <button class="btn btn-sm btn-danger" onclick="QL.deleteQuiz(<?= $qz['id'] ?>)">🗑</button>
         </div>
@@ -467,14 +1236,21 @@ if ($page==='class') {
     </div>
   </div>
 
+  <!-- TAB: اعضا -->
   <div class="tab-content" id="tab-members">
-    <?php if (!$members): ?><div class="empty-state">هنوز عضوی ندارید.</div><?php endif; ?>
+    <?php if (!$members): ?>
+    <div class="empty-state">هنوز عضوی ندارید.</div>
+    <?php endif; ?>
     <div class="member-list">
     <?php foreach ($members as $m): ?>
       <div class="member-row">
         <span class="av"><?= e($m['avatar']) ?></span>
-        <div class="mr-info"><strong><?= e($m['name']) ?></strong><small><?= e($m['email']) ?></small></div>
-        <button class="btn btn-sm btn-danger" onclick="QL.removeMember(<?= $cid ?>,<?= $m['id'] ?>,this)">حذف</button>
+        <div class="mr-info">
+          <strong><?= e($m['name']) ?></strong>
+          <small><?= e($m['email']) ?></small>
+        </div>
+        <button class="btn btn-sm btn-danger"
+                onclick="QL.removeMember(<?= $cid ?>,<?= $m['id'] ?>,this)">حذف</button>
       </div>
     <?php endforeach; ?>
     </div>
@@ -484,7 +1260,10 @@ if ($page==='class') {
 <!-- Modal: کوییز جدید -->
 <div class="modal" id="create-quiz-modal">
   <div class="modal-box">
-    <div class="modal-head"><h3>📝 کوییز جدید</h3><button onclick="QL.closeModal()" class="modal-close">✕</button></div>
+    <div class="modal-head">
+      <h3>📝 کوییز جدید</h3>
+      <button onclick="QL.closeModal()" class="modal-close">✕</button>
+    </div>
     <input type="hidden" id="cq-class-id" value="<?= $cid ?>">
     <div class="field"><label>عنوان *</label><input id="cq-title" placeholder="مثال: آزمون فصل ۳"></div>
     <div class="field"><label>توضیحات</label><textarea id="cq-desc" rows="2"></textarea></div>
@@ -495,6 +1274,33 @@ if ($page==='class') {
     </div>
   </div>
 </div>
+
+<!-- Modal: دسترسی گروهی کوییز -->
+<div class="modal" id="group-access-modal">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h3>👥 دسترسی گروهی به کوییز</h3>
+      <button onclick="QL.closeModal()" class="modal-close">✕</button>
+    </div>
+    <input type="hidden" id="ga-quiz-id">
+    <p class="text-muted" style="margin-bottom:1rem;font-size:.9rem">
+      اگر هیچ گروهی انتخاب نکنید، <strong>همه دانشجویان</strong> می‌توانند شرکت کنند.
+    </p>
+    <div id="ga-groups-list" class="assign-list">
+      <div class="text-muted" style="text-align:center;padding:1rem">⏳</div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" onclick="QL.closeModal()">انصراف</button>
+      <button class="btn btn-outline" onclick="QL.clearGroupAccess()">🌐 همه دسترسی دارند</button>
+      <button class="btn btn-primary" onclick="QL.saveGroupAccess()">💾 ذخیره</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const CLASS_GROUPS_DATA = <?= json_encode(getClassGroups($cid)) ?>;
+const CLASS_ID_FOR_GA   = <?= $cid ?>;
+</script>
 <?php htmlFoot(); exit; }
 
 // ──────────────────────────────────────────────────────────────
@@ -903,6 +1709,9 @@ if ($page === 'student-class') {
       <a href="index.php?page=my-classes" class="back-link">← کلاس‌هایم</a>
       <h2 style="color:<?= e($cls['color']) ?>"><?= e($cls['name']) ?></h2>
     </div>
+	<a href="index.php?page=student-polls&class_id=<?= $cid ?>" class="btn btn-outline">🗳️ رای‌گیری</a>	<a href="index.php?page=student-groups&class_id=<?= $cid ?>" class="btn btn-outline">👥 گروه‌هایم</a>
+
+	<a href="index.php?page=student-wc&class_id=<?= $cid ?>" class="btn btn-outline">☁️ ابر کلمات</a>
     <a href="index.php?page=join" class="btn btn-success">🎮 ورود با پین</a>
   </div>
 

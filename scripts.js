@@ -4,6 +4,388 @@
 
 const QL = (() => {
   /* ─── ابزارها ──────────────────────────────────────────────── */
+    /* ═══════════════════════════════════════════════════════════════
+     🗳️  رای‌گیری
+  ═══════════════════════════════════════════════════════════════ */
+  let pollResultsTimer = null;
+
+function addPollOption() {
+    const wrap = document.getElementById('pm-options');
+    const idx  = wrap.querySelectorAll('.pm-opt-row').length + 1;
+    const row  = document.createElement('div');
+    row.className = 'pm-opt-row';
+    row.innerHTML = `<input type="text" placeholder="گزینه ${idx}" class="pm-opt-inp">
+      <button type="button" onclick="this.parentNode.remove()" class="btn btn-xs btn-danger">✕</button>`;
+    wrap.appendChild(row);
+  }
+
+// ── ساخت poll (اصلاح: class_id درست ارسال بشه) ─────────────
+  async function createPoll() {
+    const cid      = document.getElementById('pm-class-id')?.value;
+    const question = document.getElementById('pm-question')?.value.trim();
+    const opts     = [...document.querySelectorAll('.pm-opt-inp')]
+                       .map(i => i.value.trim()).filter(Boolean);
+    const anon     = document.getElementById('pm-anon')?.checked ? 1 : 0;
+
+    if (!question) return toast('سوال الزامی است', 'error');
+    if (opts.length < 2) return toast('حداقل ۲ گزینه لازم است', 'error');
+
+    const fd = new FormData();
+    fd.append('action',       'create_poll');
+    fd.append('csrf',         CSRF);
+    fd.append('class_id',     cid);
+    fd.append('question',     question);
+    fd.append('options_json', JSON.stringify(opts));
+    fd.append('is_anonymous', anon);
+
+    const res = await fetch('index.php?page=ajax', {method:'POST', body:fd})
+                  .then(x => x.json());
+    if (res.success) {
+      toast('رای‌گیری ساخته شد ✓', 'success');
+      closeModal();
+      setTimeout(() => location.reload(), 800);
+    } else {
+      toast(res.message, 'error');
+    }
+  }
+
+  async function castVote(pollId, optIdx, btn) {
+    const r = await api('vote', {poll_id: pollId, option_idx: optIdx});
+    if (r.success) {
+      toast('رای ثبت شد ✓', 'success');
+      const card     = btn.closest('.poll-card');
+      const voteWrap = card.querySelector('.poll-vote-opts');
+      if (voteWrap) voteWrap.innerHTML = '<div class="text-muted" style="font-size:.85rem;padding:.3rem 0">در حال نمایش نتایج...</div>';
+      await loadPollResult(pollId);
+    } else {
+      toast(r.message, 'error');
+    }
+  }
+
+let _pollTimer = null;
+
+  // ── بارگذاری و نمایش نتیجه یک poll ─────────────────────────
+  async function loadPollResult(pollId) {
+    const r = await fetch(
+      `index.php?page=ajax&action=get_poll_results&poll_id=${pollId}`
+    ).then(x => x.json()).catch(() => null);
+
+    if (!r || !r.success) return;
+
+    // هم نمای استاد (#pr-ID) هم دانشجو (#spr-ID)
+    const wrap = document.getElementById(`pr-${pollId}`)
+               || document.getElementById(`spr-${pollId}`);
+    if (!wrap) return;
+
+    const total   = r.total || 0;
+    const myVote  = r.my_vote ?? null;
+    const results = r.results || [];
+
+    let html = '';
+    results.forEach((row, i) => {
+      const mine = (myVote !== null && myVote === i);
+      html += `
+        <div class="pr-row ${mine ? 'pr-mine' : ''}">
+          <div class="pr-label">${escHtml(row.option)}${mine ? ' ✓' : ''}</div>
+          <div class="pr-bar-wrap">
+            <div class="pr-bar" style="width:${row.percent}%"></div>
+          </div>
+          <div class="pr-pct">${row.percent}%</div>
+        </div>`;
+    });
+    html += `<div class="poll-total">👥 ${toFa(total)} رای</div>`;
+    wrap.innerHTML = html;
+  }
+
+  // ── polling خودکار نتایج (استاد + دانشجو) ──────────────────
+  function startPollResultsPolling(ids) {
+    if (!ids || !ids.length) return;
+    ids.forEach(id => loadPollResult(id)); // بارگذاری فوری
+    clearInterval(_pollTimer);
+    _pollTimer = setInterval(() => {
+      ids.forEach(id => loadPollResult(id));
+    }, POLL_MS);
+  }
+
+  // ── رفرش دستی ───────────────────────────────────────────────
+  function refreshPolls(ids) {
+    ids.forEach(id => loadPollResult(id));
+    toast('نتایج آپدیت شد', 'info');
+  }
+  // برای دانشجو — با رای شخصی
+  function startStudentPollPolling(ids, uid) {
+    if (!ids || !ids.length) return;
+    clearInterval(pollResultsTimer);
+    pollResultsTimer = setInterval(()=>{
+      ids.forEach(id => loadPollResult(id));
+    }, POLL_MS);
+    ids.forEach(id => loadPollResult(id));
+  }
+
+ async function closePoll(pollId) {
+    const r = await api('close_poll', {poll_id: pollId});
+    if (r.success) { toast('رای‌گیری بسته شد', 'success'); setTimeout(() => location.reload(), 700); }
+    else toast(r.message, 'error');
+  }
+
+ async function deletePoll(pollId, btn) {
+    if (!confirm('رای‌گیری حذف شود؟')) return;
+    const r = await api('delete_poll', {poll_id: pollId});
+    if (r.success) { btn.closest('.poll-card').remove(); toast('حذف شد', 'success'); }
+    else toast(r.message, 'error');
+  }
+
+  /* ═══════════════════════════════════════════════════════════════
+     👥  گروه‌بندی
+  ═══════════════════════════════════════════════════════════════ */
+async function createGroup() {
+    const cid   = document.getElementById('cg-class-id')?.value;
+    const name  = document.getElementById('cg-name')?.value.trim();
+    const color = document.querySelector('[name="cg-color"]:checked')?.value || '#6C63FF';
+    if (!name) return toast('نام گروه الزامی است', 'error');
+    const r = await api('create_group', {class_id: cid, name, color});
+    if (r.success) { toast('گروه ساخته شد ✓', 'success'); closeModal(); setTimeout(() => location.reload(), 700); }
+    else toast(r.message, 'error');
+  }
+
+  async function autoGroup() {
+    const cid  = document.getElementById('ag-class-id')?.value;
+    const size = document.getElementById('ag-size')?.value || 3;
+    if (!confirm('گروه‌های قبلی حذف و گروه‌بندی جدید انجام می‌شود. ادامه؟')) return;
+    const r = await api('auto_group', {class_id: cid, group_size: size});
+    if (r.success) { toast(r.message, 'success'); closeModal(); setTimeout(() => location.reload(), 800); }
+    else toast(r.message, 'error');
+  }
+
+  async function deleteGroup(gid, btn) {
+    if (!confirm('گروه و تمام پیام‌هایش حذف شود؟')) return;
+    const r = await api('delete_group', {group_id: gid});
+    if (r.success) { btn.closest('.group-card').remove(); toast('حذف شد', 'success'); }
+    else toast(r.message, 'error');
+  }
+
+  function openAssign(gid, name) {
+    document.getElementById('assign-gid').value = gid;
+    document.getElementById('assign-title').textContent = `✏️ اعضای "${name}"`;
+    modal('assign-modal');
+  }
+
+  async function saveAssign() {
+    const gid  = document.getElementById('assign-gid')?.value;
+    const sids = [...document.querySelectorAll('.assign-chk:checked')].map(c => c.value);
+    const r = await api('assign_group', {group_id: gid, student_ids: JSON.stringify(sids)});
+    if (r.success) { toast('اعضا ذخیره شدند ✓', 'success'); closeModal(); setTimeout(() => location.reload(), 700); }
+    else toast(r.message, 'error');
+  }
+
+
+  /* ═══════════════════════════════════════════════════════════════
+     💬  چت گروهی
+  ═══════════════════════════════════════════════════════════════ */
+ let _activeGroupId = null, _chatLastId = 0, _chatTimer = null;
+
+  function openGroupChat(gid, name) {
+    _activeGroupId = gid;
+    _chatLastId    = 0;
+    document.getElementById('chat-group-name').textContent = `💬 ${name}`;
+    document.getElementById('chat-box').innerHTML = '';
+    modal('group-chat-modal');
+    clearInterval(_chatTimer);
+    fetchMessages();
+    _chatTimer = setInterval(fetchMessages, POLL_MS);
+  }
+
+  function closeGroupChat() {
+    clearInterval(_chatTimer);
+    _chatTimer     = null;
+    _activeGroupId = null;
+    closeModal();
+  }
+
+  async function fetchMessages() {
+    if (!_activeGroupId) return;
+    const r = await fetch(
+      `index.php?page=ajax&action=get_messages&group_id=${_activeGroupId}&last_id=${_chatLastId}`
+    ).then(x => x.json()).catch(() => null);
+
+    if (!r || !r.success || !r.messages.length) return;
+    _chatLastId = r.last_id;
+
+    const box  = document.getElementById('chat-box');
+    const myId = typeof CHAT_MY_UID !== 'undefined' ? CHAT_MY_UID : 0;
+
+    r.messages.forEach(m => {
+      const isMe      = +m.sender_id === +myId;
+      const isTeacher = +m.is_teacher === 1;
+      const div = document.createElement('div');
+      div.className = `chat-msg ${isMe ? 'chat-me' : 'chat-other'} ${isTeacher ? 'chat-teacher' : ''}`;
+      div.innerHTML = `
+        ${!isMe ? `<div class="chat-sender">${m.sender_avatar || '👤'} ${escHtml(m.sender_name)}${isTeacher ? ' 👨‍🏫' : ''}</div>` : ''}
+        <div class="chat-bubble">${escHtml(m.content)}</div>
+        <div class="chat-time">${(m.created_at || '').slice(11, 16)}</div>`;
+      box.appendChild(div);
+    });
+    box.scrollTop = box.scrollHeight;
+  }
+
+  async function sendMsg() {
+    if (!_activeGroupId) return;
+    const inp  = document.getElementById('chat-input');
+    const text = inp?.value.trim();
+    if (!text) return;
+    inp.value = '';
+    const r = await api('send_message', {group_id: _activeGroupId, content: text});
+    if (!r.success) { toast(r.message, 'error'); inp.value = text; }
+    else fetchMessages();
+  }
+
+  function escHtml(s) {
+    return String(s)
+      .replace(/&/g,'&amp;').replace(/</g,'&lt;')
+      .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+
+
+  /* ═══════════════════════════════════════════════════════════════
+     ☁️  ابر کلمات
+  ═══════════════════════════════════════════════════════════════ */
+/* ═══════════════════════════════════════════════════════════════
+     ☁️  ابر کلمات — بازنویسی کامل
+  ═══════════════════════════════════════════════════════════════ */
+  const _wcTimers = {};
+
+  // ── دریافت داده و رسم ───────────────────────────────────────
+ async function drawWordcloud(wcId) {
+    const canvas = document.getElementById(`wc-canvas-${wcId}`);
+    if (!canvas) {
+      console.warn(`[WC] canvas wc-canvas-${wcId} پیدا نشد`);
+      return;
+    }
+
+    let r = null;
+    try {
+      const res = await fetch(
+        `index.php?page=ajax&action=get_wordcloud&wc_id=${wcId}`
+      );
+      r = await res.json();
+    } catch (e) {
+      console.error('[WC] fetch error:', e);
+      return;
+    }
+
+    // لاگ برای دیباگ
+    console.log(`[WC id=${wcId}]`, r);
+
+    if (!r || !r.success) {
+      console.warn(`[WC] id=${wcId} — ${r?.message}`);
+      // نمایش خطا روی canvas
+      _drawError(canvas, r?.message || 'خطا در بارگذاری');
+      return;
+    }
+
+    const words = r.words || [];
+
+    // آپدیت counter
+    const counter = document.getElementById(`wc-count-${wcId}`);
+    if (counter) counter.textContent = words.length;
+
+    // رسم
+    if (typeof WCEngine !== 'undefined') {
+      await WCEngine.draw(`wc-canvas-${wcId}`, words);
+    } else {
+      console.error('[WC] WCEngine تعریف نشده — wordcloud.js لود نشده؟');
+      _drawError(canvas, 'خطا: wordcloud.js لود نشده');
+    }
+  }
+
+  // helper: نمایش پیام خطا روی canvas
+  function _drawError(canvas, msg) {
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = 'rgba(15,20,50,0.6)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#FF6584';
+    ctx.font = 'bold 15px Vazirmatn, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(msg || 'خطا', canvas.width / 2, canvas.height / 2);
+  }
+
+
+  // ── ارسال کلمه دانشجو ───────────────────────────────────────
+  async function submitWord(wcId) {
+    const inp  = document.getElementById(`wcw-${wcId}`);
+    const word = inp?.value.trim();
+    if (!word) return toast('کلمه را وارد کنید', 'error');
+
+    const r = await api('submit_word', {wc_id: wcId, word});
+    if (r.success) {
+      toast('کلمه ارسال شد ✓', 'success');
+      inp.value = '';
+      await drawWordcloud(wcId);
+      // بعد از ارسال صفحه رو رفرش کن تا badge کلمات آپدیت بشه
+      setTimeout(() => location.reload(), 1200);
+    } else {
+      toast(r.message, 'error');
+    }
+  }
+
+  // ── رفرش دستی ───────────────────────────────────────────────
+  async function refreshWordcloud(wcId) {
+    await drawWordcloud(wcId);
+    toast('ابر کلمات آپدیت شد', 'info');
+  }
+
+  // ── init: رسم اولیه + polling ────────────────────────────────
+  function initWordclouds(ids) {
+    if (!ids || !ids.length) {
+      console.log('[WC] ids خالی است');
+      return;
+    }
+
+    console.log('[WC] init for ids:', ids);
+
+    // رسم اولیه با کمی تاخیر (فونت + DOM آماده بشن)
+    setTimeout(async () => {
+      for (const id of ids) {
+        await drawWordcloud(id);
+      }
+    }, 500);
+
+    // polling هر ۴ ثانیه
+    ids.forEach(id => {
+      clearInterval(_wcTimers[id]);
+      _wcTimers[id] = setInterval(() => drawWordcloud(id), 4000);
+    });
+  }
+
+  async function createWC() {
+    const cid    = document.getElementById('wc-class-id')?.value;
+    const prompt = document.getElementById('wc-prompt')?.value.trim();
+    if (!prompt) return toast('سوال ابر کلمات الزامی است', 'error');
+    const r = await api('create_wordcloud', {class_id: cid, prompt});
+    if (r.success) {
+      toast('ابر کلمات ساخته شد ✓', 'success');
+      closeModal();
+      setTimeout(() => location.reload(), 800);
+    } else {
+      toast(r.message, 'error');
+    }
+  }
+
+  async function closeWC(wcId) {
+    const r = await api('close_wordcloud', {wc_id: wcId});
+    if (r.success) { toast('بسته شد', 'success'); setTimeout(() => location.reload(), 700); }
+    else toast(r.message, 'error');
+  }
+
+  async function deleteWC(wcId, btn) {
+    if (!confirm('ابر کلمات حذف شود؟')) return;
+    const r = await api('delete_wordcloud', {wc_id: wcId});
+    if (r.success) { btn.closest('.wc-card').remove(); toast('حذف شد', 'success'); }
+    else toast(r.message, 'error');
+  }
+  
   let pollTimer = null, timerInterval = null;
 
   async function api(action, data = {}, method = 'POST') {
@@ -80,7 +462,95 @@ const QL = (() => {
     if (r.success) location.href = `index.php?page=live&session=${r.session_id || ''}`;
     else toast(r.message, 'error');
   }
+	async function openGroupAccess(quizId, quizTitle) {
+    document.getElementById('ga-quiz-id').value = quizId;
 
+    const list = document.getElementById('ga-groups-list');
+
+    // گروه‌های فعلی این کوییز را بگیر
+    const r = await fetch(
+      `index.php?page=ajax&action=get_quiz_group_access&quiz_id=${quizId}`
+    ).then(x => x.json()).catch(() => null);
+
+    const currentGroupIds = r?.group_ids || [];
+
+    // گروه‌های کلاس از PHP (CLASS_GROUPS_DATA)
+    const groups = typeof CLASS_GROUPS_DATA !== 'undefined' ? CLASS_GROUPS_DATA : [];
+
+    if (!groups.length) {
+      list.innerHTML = `<div class="empty-state" style="padding:1rem">
+        ابتدا از صفحه گروه‌بندی، گروه بسازید.
+        <br><a href="index.php?page=groups&class_id=${CLASS_ID_FOR_GA}" class="btn btn-sm btn-outline" style="margin-top:.5rem">رفتن به گروه‌بندی</a>
+      </div>`;
+    } else {
+      list.innerHTML = groups.map(g => `
+        <label class="assign-row">
+          <input type="checkbox" class="ga-chk" value="${g.id}"
+                 ${currentGroupIds.includes(+g.id) ? 'checked' : ''}>
+          <span class="gc-dot" style="background:${g.color};width:10px;height:10px;border-radius:50%;display:inline-block"></span>
+          <span>${g.name}</span>
+          <span class="text-muted" style="font-size:.8rem;margin-right:auto">${g.member_count} نفر</span>
+        </label>`).join('');
+    }
+
+    modal('group-access-modal');
+  }
+
+  async function saveGroupAccess() {
+    const quizId  = document.getElementById('ga-quiz-id')?.value;
+    const groupIds = [...document.querySelectorAll('.ga-chk:checked')].map(c => +c.value);
+
+    const r = await api('set_quiz_group_access', {
+      quiz_id:   quizId,
+      group_ids: JSON.stringify(groupIds),
+    });
+
+    if (r.success) {
+      toast(r.message || 'دسترسی ذخیره شد ✓', 'success');
+      closeModal();
+      // آپدیت بصری دکمه کوییز
+      updateQuizAccessBadge(+quizId, groupIds);
+    } else {
+      toast(r.message, 'error');
+    }
+  }
+
+  async function clearGroupAccess() {
+    const quizId = document.getElementById('ga-quiz-id')?.value;
+    // تیک همه را بردار
+    document.querySelectorAll('.ga-chk').forEach(c => c.checked = false);
+    const r = await api('set_quiz_group_access', {
+      quiz_id:   quizId,
+      group_ids: JSON.stringify([]),
+    });
+    if (r.success) {
+      toast('محدودیت گروهی برداشته شد ✓', 'success');
+      closeModal();
+      updateQuizAccessBadge(+quizId, []);
+    } else {
+      toast(r.message, 'error');
+    }
+  }
+
+  /** badge بصری روی کارت کوییز */
+  function updateQuizAccessBadge(quizId, groupIds) {
+    // دنبال badge قبلی بگرد
+    const row = document.querySelector(`.quiz-row[data-qid="${quizId}"]`);
+    if (!row) return;
+    let badge = row.querySelector('.qa-badge');
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.className = 'qa-badge';
+      row.querySelector('.qr-info').appendChild(badge);
+    }
+    if (groupIds.length) {
+      badge.textContent = `🔒 ${groupIds.length} گروه`;
+      badge.style.cssText = 'background:rgba(247,151,30,.15);color:var(--warning);padding:.15rem .5rem;border-radius:6px;font-size:.75rem;font-weight:700';
+    } else {
+      badge.textContent = '🌐 همه';
+      badge.style.cssText = 'background:rgba(67,198,172,.1);color:var(--success);padding:.15rem .5rem;border-radius:6px;font-size:.75rem;font-weight:700';
+    }
+  }
   async function removeMember(classId, studentId, btn) {
     if (!confirm('آیا مطمئن هستید؟')) return;
     const r = await api('remove_member', { class_id: classId, student_id: studentId });
@@ -728,6 +1198,22 @@ answeredQuestion = qid;
     setAtt, saveAttendance,
     // اجرای کوییز (استاد)
     startSession, startQuiz, advanceQuestion, showResults, endSession,
+	
+   // 🗳️ رای‌گیری
+    addPollOption, createPoll, castVote, closePoll, deletePoll,
+    startPollResultsPolling, startStudentPollPolling,
+    refreshPolls,
+
+    // 👥 گروه‌بندی
+    createGroup, autoGroup, deleteGroup, openAssign, saveAssign,
+
+    // 💬 چت
+    openGroupChat, closeGroupChat, sendMsg,
+
+    // ☁️ ابر کلمات
+    createWC, submitWord, closeWC, deleteWC,
+    initWordclouds, refreshWordcloud,
+	openGroupAccess, saveGroupAccess, clearGroupAccess,
     // اجرای کوییز (دانش‌آموز)
 	submitAns, submitOrdering, selectOrderItem, resetOrdering,  };
 })();

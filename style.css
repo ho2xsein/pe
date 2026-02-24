@@ -620,3 +620,274 @@ img{max-width:100%;}
   box-shadow: 0 0 0 3px rgba(108, 99, 255, .4);
   transform: scale(1.02);
 }
+/* ================================================================
+   style.css — استایل‌های جدید | رای‌گیری + گروه + چت + ابر کلمات
+   ⚠️  این بلوک را به انتهای style.css اضافه کن
+   ================================================================ */
+
+/* ── toggle label ──────────────────────────────────────────── */
+.toggle-label {
+  display: flex; align-items: center; gap: .6rem;
+  cursor: pointer; font-size: .9rem; font-weight: 600;
+}
+.toggle-label input[type=checkbox] { width: 18px; height: 18px; cursor: pointer; }
+
+/* ═══════════════════════════════════════════════════════════════
+   🗳️  رای‌گیری
+═══════════════════════════════════════════════════════════════ */
+.poll-list { display: flex; flex-direction: column; gap: 1rem; }
+
+.poll-card {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.3rem 1.5rem;
+  animation: fadeIn .3s ease;
+}
+
+.poll-head {
+  display: flex; align-items: center; gap: .6rem;
+  margin-bottom: .75rem; flex-wrap: wrap;
+}
+.poll-head .poll-acts { margin-right: auto; display: flex; gap: .4rem; }
+.poll-anon {
+  font-size: .78rem; background: rgba(255,255,255,.07);
+  padding: .15rem .55rem; border-radius: 20px;
+}
+.poll-q {
+  font-size: 1.1rem; font-weight: 700; margin-bottom: 1rem; line-height: 1.4;
+}
+.poll-footer { font-size: .82rem; color: var(--text-muted); margin-top: .75rem; }
+
+/* گزینه‌های رای دادن */
+.poll-vote-opts {
+  display: flex; flex-direction: column; gap: .5rem;
+}
+.vote-btn {
+  text-align: right; justify-content: flex-start;
+  transition: all .2s;
+}
+.vote-btn:hover { border-color: var(--primary); color: var(--primary); transform: translateX(-4px); }
+
+/* نتایج */
+.poll-results { display: flex; flex-direction: column; gap: .45rem; }
+
+.pr-row {
+  display: grid;
+  grid-template-columns: 1fr 3fr 48px;
+  align-items: center; gap: .6rem;
+}
+.pr-label { font-size: .88rem; font-weight: 600; }
+.pr-bar-wrap {
+  background: rgba(255,255,255,.07);
+  border-radius: 6px; height: 18px; overflow: hidden;
+}
+.pr-bar {
+  height: 100%;
+  background: linear-gradient(90deg, var(--primary), var(--success));
+  border-radius: 6px;
+  transition: width .6s ease;
+  min-width: 4px;
+}
+.pr-pct { font-size: .82rem; font-weight: 700; text-align: left; color: var(--text-muted); }
+.pr-mine .pr-label { color: var(--success); }
+.pr-mine .pr-bar   { background: linear-gradient(90deg, var(--success), var(--info)); }
+
+/* آپشن‌های جدید poll */
+.pm-opt-row {
+  display: flex; gap: .5rem; margin-bottom: .4rem;
+}
+.pm-opt-inp {
+  flex: 1;
+  background: rgba(255,255,255,.05);
+  border: 1.5px solid var(--border); border-radius: var(--radius-sm);
+  color: var(--text); padding: .5rem .75rem;
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   👥  گروه‌بندی
+═══════════════════════════════════════════════════════════════ */
+.groups-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px,1fr));
+  gap: 1rem;
+}
+
+.group-card {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  border-top: 4px solid var(--gc, var(--primary));
+  padding: 1.2rem;
+  animation: fadeIn .35s ease;
+  transition: box-shadow .2s;
+}
+.group-card:hover { box-shadow: var(--shadow-sm); }
+
+.gc-head {
+  display: flex; align-items: center; gap: .5rem;
+  margin-bottom: .75rem; flex-wrap: wrap;
+}
+.gc-dot {
+  width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0;
+}
+.gc-head strong { flex: 1; font-size: 1rem; }
+.gc-acts { display: flex; gap: .35rem; }
+
+.gc-members {
+  display: flex; flex-wrap: wrap; gap: .4rem;
+}
+.gc-member {
+  display: flex; align-items: center; gap: .3rem;
+  font-size: .83rem;
+  background: rgba(255,255,255,.05);
+  border-radius: 20px; padding: .2rem .65rem;
+}
+.gc-me {
+  background: rgba(108,99,255,.2);
+  border: 1px solid rgba(108,99,255,.4);
+  color: var(--primary);
+}
+
+/* assign list */
+.assign-list {
+  display: flex; flex-direction: column; gap: .3rem;
+  max-height: 320px; overflow-y: auto;
+  margin-bottom: .5rem;
+}
+.assign-row {
+  display: flex; align-items: center; gap: .6rem;
+  padding: .5rem .75rem;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background .15s;
+}
+.assign-row:hover { background: rgba(255,255,255,.05); }
+.assign-row input { width: 16px; height: 16px; cursor: pointer; }
+
+/* ═══════════════════════════════════════════════════════════════
+   💬  چت گروهی
+═══════════════════════════════════════════════════════════════ */
+.chat-box {
+  height: 360px;
+  overflow-y: auto;
+  display: flex; flex-direction: column; gap: .4rem;
+  padding: .75rem;
+  background: rgba(0,0,0,.2);
+  border-radius: var(--radius-sm);
+  margin-bottom: .75rem;
+}
+
+.chat-msg {
+  display: flex; flex-direction: column;
+  max-width: 75%;
+  animation: fadeIn .2s ease;
+}
+.chat-other { align-self: flex-start; align-items: flex-start; }
+.chat-me    { align-self: flex-end;   align-items: flex-end; }
+
+.chat-sender {
+  font-size: .75rem; color: var(--text-muted);
+  margin-bottom: .18rem; font-weight: 600;
+}
+
+.chat-bubble {
+  padding: .55rem .9rem;
+  border-radius: 14px;
+  line-height: 1.5; font-size: .9rem;
+  word-break: break-word;
+}
+.chat-other .chat-bubble {
+  background: rgba(255,255,255,.08);
+  border-bottom-right-radius: 4px;
+}
+.chat-me .chat-bubble {
+  background: var(--primary);
+  color: #fff;
+  border-bottom-left-radius: 4px;
+}
+
+/* پیام استاد */
+.chat-teacher .chat-bubble {
+  background: rgba(247,151,30,.18);
+  border: 1px solid rgba(247,151,30,.35);
+}
+
+.chat-time {
+  font-size: .7rem; color: var(--text-muted);
+  margin-top: .12rem;
+}
+
+.chat-input-row {
+  display: flex; gap: .5rem;
+}
+.chat-input-row input {
+  flex: 1;
+  background: rgba(255,255,255,.06);
+  border: 1.5px solid var(--border); border-radius: var(--radius-sm);
+  color: var(--text); padding: .6rem .9rem;
+}
+.chat-input-row input:focus { border-color: var(--primary); outline: none; }
+
+/* ═══════════════════════════════════════════════════════════════
+   ☁️  ابر کلمات
+═══════════════════════════════════════════════════════════════ */
+.wc-list { display: flex; flex-direction: column; gap: 1.2rem; }
+
+.wc-card {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.3rem 1.5rem;
+  animation: fadeIn .35s ease;
+}
+
+.wc-head {
+  display: flex; align-items: center; gap: .75rem;
+  margin-bottom: .9rem; flex-wrap: wrap;
+}
+.wc-head > div { flex: 1; }
+
+.wc-canvas-wrap {
+  background: rgba(0,0,0,.25);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  margin-top: .5rem;
+}
+.wc-canvas-wrap canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* ورودی کلمه */
+.wc-submit-row {
+  display: flex; gap: .5rem; margin-bottom: .75rem;
+}
+.wc-word-inp {
+  flex: 1;
+  background: rgba(255,255,255,.06);
+  border: 1.5px solid var(--border); border-radius: var(--radius-sm);
+  color: var(--text); padding: .55rem .9rem; font-size: .95rem;
+}
+.wc-word-inp:focus { border-color: var(--primary); outline: none; }
+
+/* کلمات ارسال‌شده */
+.my-words {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .4rem;
+  margin-bottom: .65rem;
+}
+.my-word-badge {
+  background: rgba(108,99,255,.2);
+  border: 1px solid rgba(108,99,255,.4);
+  border-radius: 20px; padding: .2rem .7rem;
+  font-size: .83rem; font-weight: 600; color: var(--primary);
+}
+
+/* ── ریسپانسیو اضافه ───────────────────────────────────────── */
+@media (max-width: 600px) {
+  .pr-row { grid-template-columns: 1fr 2fr 38px; }
+  .groups-grid { grid-template-columns: 1fr; }
+  .chat-box { height: 260px; }
+  .gc-acts { flex-wrap: wrap; }
+}
